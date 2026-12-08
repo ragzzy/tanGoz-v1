@@ -1,0 +1,567 @@
+# Tango endpoint registry: one entry per dataset.
+#
+# Modes (keys under `schedule`), and the cadence each runs at under `tango-ingest run --due`:
+#   snapshot     the whole dataset
+#   backfill     every partition (fiscal years or months), newest first
+#   refresh      the newest partitions only (partition.refresh_count, default 2)
+#   incremental  rows matching a date filter from the last watermark, minus lookback_days
+#   fanout       a child endpoint called once per key of the parent's latest finished run
+# Cadences: daily, weekly, monthly, quarterly.
+# A dataset with no finished run gets an initial load first: backfill if it has partitions,
+# otherwise snapshot (or fanout).
+#
+# Fields:
+#   path          API path. Paging always follows the API's `next` link (page number or cursor).
+#   sdk_method    the tango-python method for this endpoint (documentation and shape generation)
+#   sdk_model     SDK schema used to generate config/shapes/<dataset>.txt (`tango-ingest shapes`)
+#   shape_exclude fields left out of the generated shape (child lists loaded elsewhere, gated or huge text)
+#   use_shape     false = take the API's default response (no shape parameter)
+#   key           primary key, used by checks and delete detection
+#   priority      lower runs first; fan-outs run after their parents
+#   enabled       false = off by default (premium, gated, deprecated or very expensive)
+#
+# Webhooks, POST endpoints (/api/validate/), resolve, attachment search, metrics and API-key
+# endpoints are deliberately not listed.
+
+datasets:
+  # ------------------------------------------------------------------ reference
+  organizations:
+    group: reference
+    path: /api/organizations/
+    sdk_method: list_organizations
+    sdk_model: Organization
+    key: fh_key
+    extra_params: {include_inactive: "true"}
+    shape_exclude: [children, budget_appropriation, budget_spending]
+    schedule: {snapshot: weekly}
+    priority: 10
+
+  naics:
+    group: reference
+    path: /api/naics/
+    sdk_method: list_naics
+    sdk_model: Naics
+    key: code
+    shape_exclude: [federal_obligations]
+    schedule: {snapshot: weekly}
+    priority: 10
+
+  psc:
+    group: reference
+    path: /api/psc/
+    sdk_method: list_psc
+    sdk_model: PSC
+    key: code
+    schedule: {snapshot: weekly}
+    priority: 10
+
+  business_types:
+    group: reference
+    path: /api/business_types/
+    sdk_method: list_business_types
+    sdk_model: BusinessType
+    key: code
+    schedule: {snapshot: weekly}
+    priority: 10
+
+  mas_sins:
+    group: reference
+    path: /api/mas_sins/
+    sdk_method: list_mas_sins
+    sdk_model: MasSin
+    key: sin
+    schedule: {snapshot: weekly}
+    priority: 10
+
+  assistance_listings:
+    group: reference
+    path: /api/assistance_listings/
+    sdk_method: list_assistance_listings
+    sdk_model: AssistanceListing
+    key: number
+    schedule: {snapshot: weekly}
+    priority: 10
+
+  agencies:
+    group: reference
+    path: /api/agencies/
+    sdk_method: list_agencies
+    key: code
+    use_shape: false
+    schedule: {snapshot: monthly}
+    enabled: false
+    priority: 11
+    notes: Deprecated; organizations replaces it.
+
+  departments:
+    group: reference
+    path: /api/departments/
+    sdk_method: list_departments
+    key: code
+    use_shape: false
+    schedule: {snapshot: monthly}
+    enabled: false
+    priority: 11
+    notes: Deprecated; organizations replaces it.
+
+  offices:
+    group: reference
+    path: /api/offices/
+    sdk_method: list_offices
+    key: code
+    use_shape: false
+    schedule: {snapshot: monthly}
+    enabled: false
+    priority: 11
+    notes: Deprecated; organizations replaces it.
+
+  # ------------------------------------------------------------------ legal and regulatory
+  protests:
+    group: legal
+    path: /api/protests/
+    sdk_method: list_protests
+    sdk_model: Protest
+    key: case_id
+    shape_exclude: [decision_text]
+    incremental: {params: [filed_date_after, decision_date_after], lookback_days: 7}
+    schedule: {incremental: daily, snapshot: monthly}
+    priority: 20
+
+  contract_appeals:
+    group: legal
+    path: /api/contract_appeals/
+    sdk_method: list_contract_appeals
+    sdk_model: ContractAppeal
+    key: uuid
+    shape_exclude: [decision_text]  # Enterprise-gated and up to ~100K characters each
+    incremental: {params: [decision_date_after], lookback_days: 14}
+    schedule: {incremental: daily, snapshot: monthly}
+    priority: 20
+
+  federal_register:
+    group: legal
+    path: /api/federal_register/
+    sdk_method: list_federal_register_documents
+    sdk_model: FederalRegisterDocument
+    key: uuid
+    shape_exclude: [full_text]  # can run to several MB per document
+    partition: {kind: month, after: publication_date_after, before: publication_date_before, start: "1994-01-01"}
+    incremental: {params: [publication_date_after], lookback_days: 7}
+    schedule: {incremental: daily, refresh: weekly}
+    priority: 20
+
+  # ------------------------------------------------------------------ opportunities
+  opportunities:
+    group: opportunities
+    path: /api/opportunities/
+    sdk_method: list_opportunities
+    sdk_model: Opportunity
+    key: opportunity_id
+    shape_exclude: [notice_history]  # notices are their own dataset
+    incremental: {params: [last_notice_date_after], lookback_days: 7}
+    schedule: {incremental: daily, snapshot: monthly}
+    priority: 25
+
+  notices:
+    group: opportunities
+    path: /api/notices/
+    sdk_method: list_notices
+    sdk_model: Notice
+    key: notice_id
+    shape_exclude: [opportunity]  # link by opportunity_id instead of embedding the parent
+    partition: {kind: month, after: posted_date_after, before: posted_date_before, start: "2000-01-01"}
+    incremental: {params: [posted_date_after], lookback_days: 7}
+    schedule: {incremental: daily, refresh: weekly}
+    priority: 25
+
+  forecasts:
+    group: opportunities
+    path: /api/forecasts/
+    sdk_method: list_forecasts
+    sdk_model: Forecast
+    key: id
+    incremental: {params: [modified_after], lookback_days: 7}
+    schedule: {incremental: daily, snapshot: monthly}
+    priority: 25
+
+  grants:
+    group: opportunities
+    path: /api/grants/
+    sdk_method: list_grants
+    sdk_model: Grant
+    key: grant_id
+    incremental: {params: [posted_date_after], lookback_days: 7}
+    schedule: {incremental: daily, snapshot: weekly}  # weekly snapshot picks up status changes
+    priority: 25
+
+  sbir_topics:
+    group: opportunities
+    path: /api/sbir/topics/
+    sdk_method: list_sbir_topics
+    sdk_model: SbirTopic
+    key: topic_id
+    schedule: {snapshot: weekly}
+    priority: 25
+
+  sbir_solicitations:
+    group: opportunities
+    path: /api/sbir/solicitations/
+    sdk_method: list_sbir_solicitations
+    sdk_model: SbirSolicitation
+    key: solicitation_id
+    shape_exclude: [topics]  # topics are their own dataset
+    schedule: {snapshot: weekly}
+    priority: 25
+
+  dibbs_rfqs:
+    group: opportunities
+    path: /api/dibbs/rfqs/
+    sdk_method: list_dibbs_rfqs
+    sdk_model: DibbsRfq
+    key: uuid
+    partition: {kind: month, after: issue_date_after, before: issue_date_before, start: "2015-01-01"}
+    incremental: {params: [issue_date_after], lookback_days: 7}
+    schedule: {incremental: daily, refresh: weekly}
+    priority: 25
+
+  dibbs_rfps:
+    group: opportunities
+    path: /api/dibbs/rfps/
+    sdk_method: list_dibbs_rfps
+    sdk_model: DibbsRfp
+    key: uuid
+    partition: {kind: month, after: issued_date_after, before: issued_date_before, start: "2015-01-01"}
+    incremental: {params: [issued_date_after], lookback_days: 7}
+    schedule: {incremental: daily, refresh: weekly}
+    priority: 25
+
+  dibbs_awards:
+    group: opportunities
+    path: /api/dibbs/awards/
+    sdk_method: list_dibbs_awards
+    sdk_model: DibbsAward
+    key: uuid  # one row per award line item; never sum total_contract_price across rows
+    partition: {kind: month, after: award_date_after, before: award_date_before, start: "2015-01-01"}
+    incremental: {params: [posted_date_after], lookback_days: 7}
+    schedule: {incremental: daily, refresh: weekly}
+    priority: 25
+
+  sled_opportunities:
+    group: opportunities
+    path: /api/sled/opportunities/
+    sdk_method: list_sled_opportunities
+    sdk_model: SledOpportunity
+    key: opportunity_id
+    shape_exclude: [revisions]  # loaded by sled_opportunity_revisions
+    incremental: {params: [modified_after], lookback_days: 7}
+    schedule: {incremental: daily, snapshot: monthly}
+    priority: 25
+    notes: Beta endpoint.
+
+  sled_opportunity_revisions:
+    group: opportunities
+    path: /api/sled/opportunities/{key}/revisions/
+    sdk_method: list_sled_opportunity_revisions
+    key: null
+    use_shape: false
+    fanout: {parent: sled_opportunities, parent_key: opportunity_id, path: "/api/sled/opportunities/{key}/revisions/"}
+    schedule: {fanout: daily}
+    priority: 26
+    notes: Fans out over the parent's latest finished run, so after an incremental run only changed opportunities are called.
+
+  sled_forecasts:
+    group: opportunities
+    path: /api/sled/forecasts/
+    sdk_method: list_sled_forecasts
+    sdk_model: SledForecast
+    key: forecast_id
+    incremental: {params: [modified_after], lookback_days: 7}
+    schedule: {incremental: daily, snapshot: monthly}
+    priority: 25
+
+  sled_coverage:
+    group: opportunities
+    path: /api/sled/opportunities/coverage/
+    sdk_method: get_sled_coverage
+    key: null
+    paging: single
+    use_shape: false
+    schedule: {snapshot: daily}
+    priority: 25
+
+  ebuy_requests:
+    group: opportunities
+    path: /api/ebuy/requests/
+    sdk_method: list_ebuy_requests
+    sdk_model: EbuyRequest
+    key: rfq_id
+    incremental: {params: [issue_date_after], lookback_days: 7}
+    schedule: {incremental: daily, snapshot: monthly}
+    enabled: false
+    min_tier: medium
+    priority: 25
+    notes: Medium plan and up, by arrangement with MakeGov. `status` is frozen as eBuy supplied it; use last_seen.
+
+  # ------------------------------------------------------------------ entities
+  entities:
+    group: entities
+    path: /api/entities/
+    sdk_method: list_entities
+    sdk_model: Entity
+    key: uei
+    shape_exclude: [past_performance, relationships]
+    schedule: {snapshot: weekly}
+    priority: 30
+
+  exclusions:
+    group: entities
+    path: /api/exclusions/
+    sdk_method: list_exclusions
+    sdk_model: Exclusion
+    key: exclusion_key
+    incremental: {params: [update_date_after], lookback_days: 7}
+    schedule: {incremental: daily, snapshot: monthly}
+    priority: 30
+
+  # ------------------------------------------------------------------ IT and budget
+  itdashboard:
+    group: budget
+    path: /api/itdashboard/
+    sdk_method: list_itdashboard_investments
+    sdk_model: ITDashboardInvestment
+    key: uii
+    shape_exclude: [business_case_html]  # tier-gated
+    incremental: {params: [updated_time_after], lookback_days: 7}
+    schedule: {incremental: daily, snapshot: monthly}
+    priority: 30
+
+  budget_accounts:
+    group: budget
+    path: /api/budget/accounts/
+    sdk_method: list_budget_accounts
+    sdk_model: BudgetAccount
+    key: id
+    partition: {kind: fiscal_year, param: fiscal_year}
+    schedule: {refresh: weekly, backfill: quarterly}
+    priority: 30
+    notes: Beta endpoint.
+
+  budget_account_quarters:
+    group: budget
+    path: /api/budget/accounts/{key}/quarters/
+    sdk_method: get_budget_account_quarters
+    key: null
+    use_shape: false
+    fanout: {parent: budget_accounts, parent_key: id, path: "/api/budget/accounts/{key}/quarters/"}
+    schedule: {fanout: weekly}
+    priority: 31
+
+  budget_account_recipients:
+    group: budget
+    path: /api/budget/accounts/{key}/recipients/
+    sdk_method: get_budget_account_recipients
+    key: null
+    use_shape: false
+    fanout: {parent: budget_accounts, parent_key: id, path: "/api/budget/accounts/{key}/recipients/"}
+    schedule: {fanout: weekly}
+    priority: 31
+
+  award_announcements:
+    group: news
+    path: /api/news/award_announcements/
+    key: uuid
+    schedule: {snapshot: weekly}
+    priority: 30
+    notes: No SDK method yet; shape from the data dictionary. Filter on published_date once its parameter name is confirmed.
+
+  # ------------------------------------------------------------------ awards
+  vehicles:
+    group: awards
+    path: /api/vehicles/
+    sdk_method: list_vehicles
+    sdk_model: Vehicle
+    key: uuid
+    shape_exclude: [awardees]  # loaded by vehicle_awardees
+    schedule: {snapshot: weekly}
+    priority: 35
+
+  vehicle_awardees:
+    group: awards
+    path: /api/vehicles/{key}/awardees/
+    sdk_method: list_vehicle_awardees
+    key: null
+    use_shape: false
+    fanout: {parent: vehicles, parent_key: uuid, path: "/api/vehicles/{key}/awardees/"}
+    schedule: {fanout: weekly}
+    priority: 36
+
+  vehicle_orders:
+    group: awards
+    path: /api/vehicles/{key}/orders/
+    sdk_method: list_vehicle_orders
+    key: null
+    use_shape: false
+    fanout: {parent: vehicles, parent_key: uuid, path: "/api/vehicles/{key}/orders/"}
+    schedule: {fanout: weekly}
+    enabled: false
+    priority: 36
+    notes: Orders are contracts; join contracts.parent_award.key to idvs.key and idvs.vehicle_uuid instead.
+
+  gsa_elibrary_contracts:
+    group: awards
+    path: /api/gsa_elibrary_contracts/
+    sdk_method: list_gsa_elibrary_contracts
+    sdk_model: GsaElibraryContract
+    key: uuid
+    schedule: {snapshot: weekly}
+    priority: 35
+
+  contracts:
+    group: awards
+    path: /api/contracts/
+    sdk_method: list_contracts
+    sdk_model: Contract
+    key: key
+    paging: cursor
+    partition: {kind: fiscal_year, param: fiscal_year}
+    incremental: {params: [award_date_gte], lookback_days: 14}
+    schedule: {incremental: daily, refresh: weekly, backfill: quarterly}
+    priority: 40
+    notes: No last-modified field; edits to older awards arrive with the weekly refresh (current and prior FY) or the quarterly backfill.
+
+  idvs:
+    group: awards
+    path: /api/idvs/
+    sdk_method: list_idvs
+    sdk_model: IDV
+    key: key
+    paging: cursor
+    shape_exclude: [awards, orders]  # child awards are rows in contracts
+    partition: {kind: fiscal_year, param: fiscal_year}
+    incremental: {params: [award_date_gte], lookback_days: 14}
+    schedule: {incremental: daily, refresh: weekly, backfill: quarterly}
+    priority: 40
+
+  otas:
+    group: awards
+    path: /api/otas/
+    sdk_method: list_otas
+    sdk_model: OTA
+    key: key
+    paging: cursor
+    partition: {kind: fiscal_year, param: fiscal_year}
+    incremental: {params: [award_date_gte], lookback_days: 14}
+    schedule: {incremental: daily, refresh: weekly, backfill: quarterly}
+    priority: 40
+
+  otidvs:
+    group: awards
+    path: /api/otidvs/
+    sdk_method: list_otidvs
+    sdk_model: OTIDV
+    key: key
+    paging: cursor
+    partition: {kind: fiscal_year, param: fiscal_year}
+    incremental: {params: [award_date_gte], lookback_days: 14}
+    schedule: {incremental: daily, refresh: weekly, backfill: quarterly}
+    priority: 40
+
+  subawards:
+    group: awards
+    path: /api/subawards/
+    sdk_method: list_subawards
+    sdk_model: Subaward
+    key: key
+    partition: {kind: fiscal_year, param: fiscal_year}
+    schedule: {refresh: weekly, backfill: quarterly}
+    priority: 45
+
+  # ------------------------------------------------------------------ financial assistance (no SDK methods yet)
+  assistance_grants:
+    group: assistance
+    path: /api/assistance/grants/
+    key: key
+    partition: {kind: fiscal_year, param: fiscal_year}
+    schedule: {refresh: weekly, backfill: quarterly}
+    priority: 45
+    notes: Shape from the data dictionary. The fiscal_year filter is proven at the start of each backfill.
+
+  assistance_loans:
+    group: assistance
+    path: /api/assistance/loans/
+    key: key
+    partition: {kind: fiscal_year, param: fiscal_year}
+    schedule: {refresh: weekly, backfill: quarterly}
+    priority: 45
+
+  assistance_direct_payments:
+    group: assistance
+    path: /api/assistance/direct_payments/
+    key: key
+    partition: {kind: fiscal_year, param: fiscal_year}
+    schedule: {refresh: weekly, backfill: quarterly}
+    priority: 45
+
+  assistance_other:
+    group: assistance
+    path: /api/assistance/other/
+    key: key
+    partition: {kind: fiscal_year, param: fiscal_year}
+    schedule: {refresh: weekly, backfill: quarterly}
+    priority: 45
+
+  assistance_subgrants:
+    group: assistance
+    path: /api/assistance/subgrants/
+    key: key
+    schedule: {snapshot: monthly}
+    priority: 45
+    notes: Keyed by the SAM.gov report UUID. Retired reports are left out unless include_retired=true.
+
+  # ------------------------------------------------------------------ off by default
+  lcats:
+    group: awards
+    path: /api/lcats/
+    key: null
+    use_shape: false
+    schedule: {snapshot: monthly}
+    enabled: false
+    min_tier: small
+    priority: 60
+    notes: CALC labor rates draw on a separate premium budget of 10 to 50 queries a day.
+
+  idv_lcats:
+    group: awards
+    path: /api/idvs/{key}/lcats/
+    sdk_method: list_idv_lcats
+    key: null
+    use_shape: false
+    fanout: {parent: idvs, parent_key: key, path: "/api/idvs/{key}/lcats/"}
+    schedule: {fanout: monthly}
+    enabled: false
+    priority: 61
+    notes: Premium budget; one request per IDV.
+
+  entity_lcats:
+    group: entities
+    path: /api/entities/{key}/lcats/
+    sdk_method: list_entity_lcats
+    key: null
+    use_shape: false
+    fanout: {parent: entities, parent_key: uei, path: "/api/entities/{key}/lcats/"}
+    schedule: {fanout: monthly}
+    enabled: false
+    priority: 61
+    notes: Premium budget; one request per entity.
+
+  entity_budget_flows:
+    group: entities
+    path: /api/entities/{key}/budget-flows/
+    sdk_method: get_entity_budget_flows
+    key: null
+    use_shape: false
+    fanout: {parent: entities, parent_key: uei, path: "/api/entities/{key}/budget-flows/"}
+    schedule: {fanout: monthly}
+    enabled: false
+    priority: 61
+    notes: One request per UEI; very expensive.
