@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tango-ingest"
+version = "0.1.0"
+description = "Command-line tool that downloads every read-only Tango (MakeGov) API dataset to local files or S3."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "tango-python>=1.21,<2",
+    "httpx>=0.27",
+    "fsspec>=2024.6",
+    "typer>=0.12",
+    "python-dotenv>=1.0",
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+s3 = ["s3fs>=2024.6"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+tango-ingest = "tango_ingest.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tango_ingest"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"config" = "tango_ingest/_config"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]

@@ -1,0 +1,18 @@
+# Hand-written from https://docs.makegov.com/data-dictionary/subgrants/ (the SDK has no model yet).
+key
+award_key
+fain
+assistance_listings
+prime_assistance_group
+prime_awardee_uei
+prime_recipient_id
+recipient_uei
+recipient_id
+recipient_parent_uei
+recipient_parent_id
+place_of_performance_id
+pop_cd_original
+pop_cd_current
+amount_suspect
+retired_at
+usaspending_permalink
